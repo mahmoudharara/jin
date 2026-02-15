@@ -1,0 +1,1 @@
+(window.webpackJsonp=window.webpackJsonp||[]).push([[93],{818:function(e,n,t){"use strict";t.r(n);var r={name:"Index"},s=t(0),u=Object(s.a)(r,(function(){var e=this.$createElement;return(this._self._c||e)("router-view")}),[],!1,null,"73002048",null);n.default=u.exports}}]);

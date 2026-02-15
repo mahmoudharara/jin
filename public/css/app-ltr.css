@@ -1,0 +1,31 @@
+body {
+    direction: ltr;
+
+}
+.side-menu {
+
+    left: 0px;
+}
+
+
+.dropdown-menu {
+    right: 0;
+    float: right;
+    margin: 5px 0px 14px -44px;
+    text-align: left;
+}
+.panel-me h4, .clr-t {
+
+    text-align: left;
+    /* font-family: 'main', sans-serif; */
+}
+
+.sm-mo {
+  left: -400px;
+  right: auto;
+}
+
+.mr-3, .mx-3 {
+  margin-left: 1rem;
+  margin-right: auto !important;
+}

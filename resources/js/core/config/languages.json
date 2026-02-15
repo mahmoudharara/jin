@@ -1,0 +1,23 @@
+[
+  {
+    "name": "العربية",
+    "locale": "ar",
+    "direction": "rtl",
+    "is_default": 1,
+    "icon": "\/media\/flags\/008-saudi-arabia.svg"
+  },
+  {
+    "name": "English",
+    "locale": "en",
+    "direction": "ltr",
+    "is_default": 0,
+    "icon": "\/media\/flags\/020-flag.svg"
+  },
+  {
+    "name": "Turkish",
+    "locale": "tr",
+    "direction": "ltr",
+    "is_default": 0,
+    "icon": "\/media\/flags\/006-turkey.svg"
+  }
+]

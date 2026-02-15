@@ -1,0 +1,12 @@
+/*@font-face {
+    src: url("https://mah.techlineco.com/trips/fonts/Droid-Arabic-Kufi.ttf");
+    font-family: 'main';
+} */
+
+@import url('https://mah.techlineco.com/trips/fonts/Droid-Arabic-Kufi.ttf');
+
+
+*{
+font-family: 'main', sans-serif !important;
+}
+p { margin:0 }

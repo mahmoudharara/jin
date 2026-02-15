@@ -1,0 +1,30 @@
+{
+  "name": "firebase",
+  "description": "This is package created for Firebase by Amr Saidam",
+  "type": "library",
+  "require-dev": {
+    "no": "-1",
+    "phplang/scope-exit": "^1.0"
+  },
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "Amr Saidam",
+      "email": "amr.saidam.94@gmail.com"
+    }
+  ],
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Firebase\\FCM\\FcmServiceProvider"
+      ]
+    }
+  },
+  "minimum-stability": "dev",
+  "require": {},
+  "autoload": {
+    "psr-4": {
+      "Firebase\\FCM\\": "src/"
+    }
+  }
+}

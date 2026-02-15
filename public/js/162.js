@@ -1,0 +1,1 @@
+(window.webpackJsonp=window.webpackJsonp||[]).push([[162],{838:function(n,t,e){"use strict";e.r(t);var r={components:{}},s=e(0),a=Object(s.a)(r,(function(){var n=this.$createElement,t=this._self._c||n;return t("transition",{attrs:{name:"fade-in-up"}},[t("router-view")],1)}),[],!1,null,null,null);t.default=a.exports}}]);

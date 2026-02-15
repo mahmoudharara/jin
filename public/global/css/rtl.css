@@ -1,0 +1,156 @@
+body {
+    font-family: Roboto,sans-serif;
+    font-size: 1rem;
+    font-weight: 300;
+    line-height: 1.57142857;
+    color: #757575;
+    text-align: right !important;
+}
+
+.site-menu > .site-menu-item {
+    display: inline-block;
+    float: right;
+}
+
+.navbar-toolbar {
+    float: right;
+}
+
+.navbar-right, .navbar-toolbar-right{ float:left;}
+
+.navbar-toolbar .nav-item .dropdown-menu {
+    left: 0 !important;
+    right: auto !important;
+}
+
+.btn-group, .btn-group-vertical{
+    float: left;
+
+}
+.dt-panelmenu{
+    margin-bottom: 20px;
+
+}
+
+.dataTables_filter input{
+    height: 2.573rem;
+    padding: .429rem 1.072rem;
+    font-size: 1rem;
+    line-height: 1.57142857;
+}
+
+.dataTables_filter label{
+    width: 50%;
+}
+
+.card-block div:not([class*="jvector"]){
+    text-align: left;
+}
+.button-editor button{
+    margin-left: 6%;
+    margin-top: 6%;
+}
+
+.fa.fa-check.fa-fw.up_img {
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    background: #00a65a;
+    color: #FFF;
+    line-height: 1.5;
+    top: 0;
+    border-radius: 50%;
+    cursor: pointer;
+}
+
+.fa.fa-close.fa-fw.up_img {
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    background: #f00;
+    color: #FFF;
+    line-height: 1.5;
+    top: 0;
+    border-radius: 50%;
+    cursor: pointer;
+    display: none
+}
+
+.hidden{
+    display: none !important;
+}
+
+
+.menu-input{
+    display: inline-block;
+    width: 50%;
+    margin-right: 10px;
+}
+.nav-tabs li a{
+    padding-right: 40px;
+    padding-left: 40px;
+}
+
+.tokenfield{
+    border-radius: 200px;
+}
+
+
+@media only screen and (max-width: 767.98px) {
+
+    body.site-navbar-small .site-menubar {
+        top: 4.286rem;
+        height: calc(100% - 4.286rem);
+        left: 0;
+    }
+
+    .site-menu > .site-menu-item {
+        width:100%;
+    }
+    .site-menu-arrow {
+        position: absolute;
+        left: 30px !important;
+    }
+
+}
+
+.img-holder-inline{
+    display: inline-block;
+    width: 150px;
+    border: 1px solid #CCC;
+    position: relative;
+    height: 150px;
+    overflow: hidden;
+}
+
+.img-holder-inline img{
+    width: 100%;
+    min-height: 150px;
+    max-height: 170px;
+}
+
+.close-inline{
+    position: absolute;
+    transform: scale(.2, .2);
+    opacity: 0;
+    transition: all 0.4s ease-in-out;
+    width: 100%;
+    height: 100%;
+    background: RGBA(3, 3, 3, 0.6);
+}
+
+.close-inline button,
+.close-inline a{
+    -webkit-border-radius: 50%;
+    -moz-border-radius: 50%;
+    border-radius: 50%;
+    width: 30px;
+    height: 30px;
+    margin: 0 auto;
+    padding: 0;
+}
+
+.img-holder-inline:hover .close-inline{
+    transform: scale(1, 1);
+    opacity: 1;
+}

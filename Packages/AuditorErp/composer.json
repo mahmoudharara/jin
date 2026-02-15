@@ -1,0 +1,28 @@
+{
+    "name": "nawa/auditorerp",
+    "description": "this is package created for Auditor Erp by Nawa",
+    "type": "library",
+    "license": "MIT",
+    "require-dev": {
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "AuditorErp\\AuditorErpServiceProvider"
+            ]
+        }
+    },
+    "authors": [
+        {
+            "name": "emadharara",
+            "email": "aboserage.2015@gmail.com"
+        }
+    ],
+    "autoload": {
+        "psr-4": {
+            "AuditorErp\\": "src/"
+        }
+    },
+    "minimum-stability": "dev",
+    "require": {}
+}

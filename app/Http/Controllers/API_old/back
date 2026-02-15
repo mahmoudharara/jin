@@ -1,0 +1,3124 @@
+<?php
+
+namespace App\Http\Controllers\API;
+
+use App\CustomerAddresses;
+use App\CustomerNotification;
+use App\Items;
+use App\Notifications\NewOrders;
+use App\OrderItems;
+use App\Orders;
+use App\Providers\FCMServiceProvider;
+use App\Providers\PusherServiceProvider;
+use App\TimeWorking;
+use App\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
+use Validator;
+
+class OrdersController extends APIController
+{
+    protected $FCM,$Pusher;
+    public function __construct()
+    {
+        date_default_timezone_set('Europe/Istanbul');
+        $this->FCM = new FCMServiceProvider();
+        $this->Pusher = new PusherServiceProvider();
+        $this->middleware('APILanguage');
+        $this->middleware('API', ['only' => ['Store','Update','AppendItems','GetOrder','GetOrderEdit','Offline',
+        'Online','GetOrderByID','Delete','GetCartByID','GetTimesByID','GetLocationByID']]);
+
+    }
+
+
+    public function Update(Request $request)
+    {
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_id' => 'required|exists:orders,id',
+                'order_time_id' => 'required',
+                'location_id' => 'required',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'order_date.required' => trans('api_errors.order_date_required'), //'الرجاء ادخال رقم الجوال',
+                'order_date.date' => trans('api_errors.order_date_date'), //'الرجاء ادخال رقم الجوال',
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules, $messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+            $total1 = 0;
+            foreach ($items as $item){
+                $arr[] = $item->item_id;
+                // Items
+                $items_data = Items::where('id',$item->item_id)->first();
+
+                //orderItems
+                $oldQ = OrderItems::where('order_id',$request->order_id)->where('item_id',$item->item_id)->first();
+
+                if($items_data->category_id == 3) {
+                    $qOld = $oldQ->quantity ? $oldQ->quantity : 0;
+                    if ($langs == 'ar') {
+                        $name = 'name_ar';
+                    } else {
+                        $name = 'name_tr';
+                    }
+
+                    if ($items_data->quantity < ($item->quantity - $qOld)) {
+                        $err1[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                        $total1+= ($oldQ->total_price);
+                    } else {
+                        $total1+= ($item->total_price * $item->quantity);
+                    }
+                }else{
+
+                    $total1+= ($item->total_price * $item->quantity);
+                }
+
+
+            }
+
+            if($total1 < 25){
+                $result['id'] = 0;
+                $result['total'] = $total1;
+                $result['status'] = 2;
+                $ss1 = "";
+                foreach ($err1 as $e){
+                    $ss1.=$e['name'].',';
+                }
+                $result['error'] = rtrim($ss1,',');
+                return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+            }
+
+
+
+
+
+            $obj = Orders::find($request->order_id);
+
+            if ($request->location_id != 0){
+                $location_data = CustomerAddresses::where('id', $request->location_id)->first();
+                //$Time_data = TimeWorking::where('id', $request->order_time_id)->first();
+                $dataOrder['location'] = $location_data;
+                /*$dataOrder = [
+                    'location' => $location_data,
+                    'time' => json_decode($obj->data)->time
+                ];*/
+            }else{
+                $dataOrder['location'] = json_decode($obj->data)->location;
+
+            }
+
+            if($request->order_time_id != 0){
+                //$location_data = CustomerAddresses::where('id', $request->location_id)->first();
+                $Time_data = TimeWorking::where('id', $request->order_time_id)->first();
+                $dataOrder['time'] = $Time_data;
+                /*$dataOrder = [
+                    //'location' => $location_data,
+                    'time' => $Time_data
+                ];*/
+            }else{
+                $dataOrder['time'] = json_decode($obj->data)->time;
+                /*$dataOrder = [
+                    'location' => json_decode($obj->data)->location,
+                    'time' => json_decode($obj->data)->time,
+                ];*/
+            }
+            $total = 0.0;
+
+
+
+
+            $obj->customer_id = $request->authData['id'];
+            //$obj->order_date = $request->order_date;
+            if($request->order_time_id != 0)
+                $obj->order_time_id = $request->order_time_id;
+
+            if($request->location_id != 0)
+                $obj->location_id = $request->location_id;
+
+            //$obj->total = $total;
+            if(isset($dataOrder))
+                $obj->data = json_encode($dataOrder);
+
+            $obj->save();
+
+
+            $err = null;
+            $err2 = null;
+            $arr = [];
+            //OrderItems::where('order_id',$request->order_id)->delete();
+            if ($langs == 'ar') {
+                $name = 'name_ar';
+            } else {
+                $name = 'name_tr';
+            }
+
+            foreach ($items as $item){
+                $arr[] = $item->item_id;
+                // Items
+                $items_data = Items::where('id',$item->item_id)->first();
+
+                //orderItems
+                $oldQ = OrderItems::where('order_id',$request->order_id)->where('item_id',$item->item_id)->first();
+                if(($item->quantity) > $items_data->highest_quantity){
+
+                    $err2[] = [
+                        'item_id' => $item->item_id,
+                        'name' => $items_data->$name,
+                    ];
+                }else{
+                    if($items_data->category_id == 3) {
+                        $qOld = $oldQ->quantity ? $oldQ->quantity : 0;
+                        if ($langs == 'ar') {
+                            $name = 'name_ar';
+                        } else {
+                            $name = 'name_tr';
+                        }
+
+                        if ($items_data->quantity < ($item->quantity - $qOld)) {
+                            $err[] = [
+                                'item_id' => $item->item_id,
+                                'name' => $items_data->$name,
+                            ];
+                            $total+= ($oldQ->total_price);
+                        } else {
+                            OrderItems::where('order_id', $request->order_id)->where('item_id', $item->item_id)->delete();
+                            $obj2 = new OrderItems();
+                            $obj2->order_id = $obj->id;
+                            $obj2->item_id = $item->item_id;
+                            $obj2->quantity = $item->quantity;
+                            $obj2->order_date = $obj->order_date;
+                            $obj2->total_price = $item->total_price * $item->quantity;
+                            $obj2->data = json_encode($items_data);
+                            $obj2->save();
+                            $total+= ($item->total_price * $item->quantity);
+                            if ($oldQ->quantity > $item->quantity) {
+                                DB::table('items')->where('id', $item->item_id)->update(
+                                    [
+                                        'quantity' => ($items_data->quantity + abs(($item->quantity - $oldQ->quantity)))
+                                    ]
+                                );
+
+                            } elseif ($oldQ->quantity < $item->quantity) {
+
+                                DB::table('items')->where('id', $item->item_id)->update(
+                                    [
+                                        'quantity' => ($items_data->quantity - abs(($item->quantity - $oldQ->quantity)))
+                                    ]
+                                );
+                            }
+                        }
+                    }else{
+                        OrderItems::where('order_id',$request->order_id)->where('item_id',$item->item_id)->delete();
+                        $obj2 = new OrderItems();
+                        $obj2->order_id = $obj->id;
+                        $obj2->item_id = $item->item_id;
+                        $obj2->quantity = $item->quantity;
+                        $obj2->order_date = $obj->order_date;
+                        $obj2->total_price = $item->total_price * $item->quantity;
+                        $obj2->data = json_encode($items_data);
+                        $obj2->save();
+                        $total+= ($item->total_price * $item->quantity);
+                    }
+                }
+
+
+
+            }
+
+            /*$ii = OrderItems::where('order_id',$request->order_id)->get();
+            $ss = 0.0;
+            foreach ($ii as $is){
+                $ss+= $is->total_price;
+            }*/
+
+            $new =  OrderItems::where('order_id',$request->order_id)
+                ->whereNotIn('item_id',$arr)->get();
+            foreach ($new as $n){
+                if(json_decode($n->data)->category_id == 3){
+                    $old = Items::where('id',$n->item_id)->first();
+                    DB::table('items')->where('id', $n->item_id)->update(
+                        [
+                            'quantity' => $old->quantity + $n->quantity
+                        ]
+                    );
+                }
+            }
+
+            OrderItems::where('order_id',$request->order_id)
+                ->whereNotIn('item_id',$arr)
+                ->delete();
+            $o = Orders::find($obj->id);
+            $o->total = $total;
+            $o->save();
+
+            $obj->total = $o->total;
+
+            $user = User::all();
+
+            $body_ar = 'تم تعديل طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+            $body_tr = 'Yeni değişiklik no '.$obj->id.' verildi '.date('Y-m-d');
+            Notification::send($user,new NewOrders($obj,[
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+            ]));
+            $notify_data = [
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+                'id' => $obj->id
+            ];
+
+            $notify = new CustomerNotification();
+            $notify->customer_id = $request->authData['id'];
+            $notify->data = json_encode($notify_data);
+            $notify->save();
+
+            $this->Pusher->Push($notify);
+
+            CustomerNotification::where('id',$notify->id)->delete();
+
+            if($langs == 'ar'){
+                $result['id'] = $obj->id;
+                $result['total'] = $o->total;
+                /*$result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                $result['location'] = $location_data->name;*/
+            }else{
+                $result['id'] = $obj->id;
+                $result['total'] = $o->total;
+                /*$result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                if($location_data->name == 'البيت'){   $result['location'] = trans('file.home');}
+                elseif($location_data->name == 'العمل'){  $result['location'] = trans('file.work');}
+                else $result['location'] = $location_data->name;*/
+            }
+
+            if(!is_null($err2)){
+                $result['id'] = 0;
+                $result['total'] = 0;
+                $result['status'] = 3;
+                $ss = "";
+                foreach ($err2 as $e){
+                    $ss.=$e['name'].',';
+                }
+                $result['error'] = rtrim($ss,',');
+                return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+            }
+
+
+            if(is_null($err)){
+                $result['status'] = 1;
+                $result['error'] = null;
+            }else{
+                $result['status'] = 0;
+                $ss = "";
+                foreach ($err as $e){
+                    $ss.=$e['name'].',';
+                }
+                $result['error'] = rtrim($ss,',');
+            }
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    public function Store(Request $request){
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_date' => 'required|date',
+                'order_time_id' => 'required|exists:working_time,id',
+                'location_id' => 'required|exists:customer_addresses,id',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'order_date.required' => trans('api_errors.order_date_required'), //'الرجاء ادخال رقم الجوال',
+                'order_date.date' => trans('api_errors.order_date_date'), //'الرجاء ادخال رقم الجوال',
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules,$messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+
+            $location_data = CustomerAddresses::where('id',$request->location_id)->first();
+            $Time_data = TimeWorking::where('id',$request->order_time_id)->first();
+
+            $dataOrder = [
+                'location' => $location_data,
+                'time' => $Time_data
+            ];
+
+            $total = 0.0;
+            $err1 = null;
+            foreach ($items as $item){
+                $items_data = Items::where('id',$item->item_id)->first();
+                if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ) {
+                    if($langs == 'ar'){
+                        $name= 'name_ar';
+                    }else{
+                        $name= 'name_tr';
+                    }
+                    $err1[] = [
+                        //'item_id' => $item->id,
+                        'name' => $items_data->$name,
+                    ];
+                }else{
+                    $total+= ($item->total_price * $item->quantity);
+                }
+            }
+
+
+            if($total < 25){
+                $result['id'] = 0;
+                $result['total'] = $total;
+                $result['status'] = 2;
+                $result['time'] = "";
+                $result['location'] = "";
+                $ss1 = "";
+                foreach ($err1 as $e){
+                    $ss1.=$e['name'].',';
+                }
+                $result['error'] = rtrim($ss1,',');
+                return $this->createResponse('Orders Stored Successfully',['Order_data'=>$result]);
+            }
+
+
+
+                $obj = new Orders();
+                $obj->customer_id = $request->authData['id'];
+                $obj->order_date = $request->order_date;
+                $obj->order_time_id = $request->order_time_id;
+                $obj->location_id = $request->location_id;
+                $obj->total = $total;
+                $obj->data = json_encode($dataOrder);
+                $obj->save();
+
+                $err = null;
+                foreach ($items as $item){
+                    $items_data = Items::where('id',$item->item_id)->first();
+                    if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ){
+                        if($langs == 'ar'){
+                            $name= 'name_ar';
+                        }else{
+                            $name= 'name_tr';
+                        }
+                        $err[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                    }else{
+
+                        $obj2 = new OrderItems();
+                        $obj2->order_id = $obj->id;
+                        $obj2->item_id = $item->item_id;
+                        $obj2->quantity = $item->quantity;
+                        $obj2->order_date = $obj->order_date;
+                        $obj2->total_price = $item->total_price * $item->quantity;
+                        $obj2->data = json_encode($items_data);
+                        $obj2->save();
+                        if($items_data->category_id == 3){
+                            DB::table('items')->where('id',$item->item_id)->update(
+                                [
+                                    'quantity' => ($items_data->quantity - $item->quantity)
+                                ]
+                            );
+                        }
+                    }
+
+
+                }
+
+
+                /*if($langs == 'ar'){
+                    $this->FCM->SendFCM($request->authData['device_token'],trans('file.OrderTitle'),$body_ar);
+                }else{
+                    $this->FCM->SendFCM($request->authData['device_token'],trans('file.OrderTitle'),$body_tr);
+                }
+
+                $unreadCount = CustomerNotification::where('customer_id',$request->authData['id'])->count();
+
+                $this->FCM->Update($request->authData['id'],$unreadCount);*/
+
+                if($langs == 'ar'){
+                    $result['id'] = $obj->id;
+                    $result['total'] = $obj->total;
+                    $result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                    $result['location'] = $location_data->name;
+
+                }else{
+                    $result['id'] = $obj->id;
+                    $result['total'] = $obj->total;
+                    $result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                    if($location_data->name == 'البيت'){   $result['location'] = trans('file.home');}
+                    elseif($location_data->name == 'العمل'){  $result['location'] = trans('file.work');}
+                    else $result['location'] = $location_data->name;
+                }
+
+                if(is_null($err)){
+                    $result['status'] = 1;
+                    $result['error'] = null;
+                }else{
+                    $result['status'] = 0;
+                    $ss = "";
+                    foreach ($err as $e){
+                        $ss.=$e['name'].',';
+                    }
+                    $result['error'] = rtrim($ss,',');
+                }
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        if($obj->total == 0.0){
+            Orders::where('id',$obj->id)->delete();
+            OrderItems::where('order_id',$obj->id)->delete();
+        }else{
+            $user = User::all();
+
+            $body_ar = 'تم حجز طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+            $body_tr = 'Yeni bir sipariş no '.$obj->id.' verildi '.date('Y-m-d');
+            Notification::send($user,new NewOrders($obj,[
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+            ]));
+            $notify_data = [
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+                'id' => $obj->id
+            ];
+
+            $notify = new CustomerNotification();
+            $notify->customer_id = $request->authData['id'];
+            $notify->data = json_encode($notify_data);
+            $notify->save();
+
+            $this->Pusher->Push($notify);
+
+            CustomerNotification::where('id',$notify->id)->delete();
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders Added Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+
+
+    public function AppendItems(Request $request)
+    {
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_id' => 'required|exists:orders,id',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules, $messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+//            return $this->createResponse('Orders updated Successfully',['Order_data'=>$items]);
+
+            $total = 0.0;
+            /*foreach ($items as $item){
+                $items_data = Items::where('id',$item->item_id)->first();
+                if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ) {
+
+                }else{
+                    $total+= ($item->total_price * $item->quantity);
+                }
+            }*/
+           // return $this->createResponse('Orders updated Successfully',['Order_data'=>1]);
+
+           // if($total > 0){
+
+
+                //DB::table('order_items')->where('order_id',$request->order_id)->delete();
+            $err = null;
+            $err2 = null;
+            $result = null;
+            if ($langs == 'ar') {
+                $name = 'name_ar';
+            } else {
+                $name = 'name_tr';
+            }
+            //return $this->createResponse('Orders updated Successfully',['Order_data'=>1]);
+
+            foreach ($items as $item){
+                    $items_data = Items::where('id',$item->item_id)->first();
+
+                    $old_item = OrderItems::
+                        where('item_id',$item->item_id)
+                        ->where('order_id',$request->order_id)->first();
+
+                if(isset($old_item->quantity) and ($item->quantity + $old_item->quantity) > $items_data->highest_quantity){
+                    $err2[] = [
+                        'item_id' => $item->item_id,
+                        'name' => $items_data->$name,
+                    ];
+                }else {
+
+//                    return $this->createResponse('Orders updated Successfully',['Order_data'=>1]);
+
+                    //       return 1;
+                    if (($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0)) {
+                        if ($langs == 'ar') {
+                            $name = 'name_ar';
+                        } else {
+                            $name = 'name_tr';
+                        }
+                        $err[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                    } else {
+                        if ($old_item) {/*
+                    DB::table('order_items')
+                        ->where('id',$old_item->id)->delete();*/
+                            $obj2 = OrderItems::find($old_item->id);
+                            $obj2->quantity += $item->quantity;
+                            $obj2->total_price += $item->total_price * $item->quantity;
+                            //$obj2->order_date = $obj->order_date;
+                            $obj2->save();
+                            if ($items_data->category_id == 3) {
+                                DB::table('items')->where('id', $item->item_id)->update(
+                                    [
+                                        'quantity' => ($items_data->quantity - $item->quantity)
+                                    ]
+                                );
+                            }
+                            $total+= ($item->total_price * $item->quantity);
+                        } else {
+                            /*$obj2 = new OrderItems();
+                            $obj2->order_id = $obj->id;
+                            $obj2->item_id = $item->item_id;
+                            $obj2->quantity = $item->quantity;
+                            $obj2->total_price = $item->total_price * $item->quantity;
+                            $obj2->data = json_encode($items_data);
+                            $obj2->save();*/
+                            $obj = Orders::find($request->order_id);
+
+                            $obj2 = new OrderItems();
+                            $obj2->order_id = $obj->order_id;
+                            $obj2->item_id = $item->item_id;
+                            $obj2->quantity = $item->quantity;
+                            $obj2->total_price = $item->total_price * $item->quantity;
+                            $obj2->data = json_encode($items_data);
+                            $obj2->order_date = $obj->order_date;
+                            $obj2->save();
+                            if ($items_data->category_id == 3) {
+                                DB::table('items')->where('id', $item->item_id)->update(
+                                    [
+                                        'quantity' => ($items_data->quantity - $item->quantity)
+                                    ]
+                                );
+                            }
+                            $total+= ($item->total_price * $item->quantity);
+                        }
+                    }
+                }
+
+
+                }
+
+            $obj = Orders::find($request->order_id);
+            $obj->total+= $total;
+            $obj->save();
+
+                $user = User::all();
+
+                $body_ar = 'تم تعديل طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+                $body_tr = 'Yeni değişiklik no '.$obj->id.' verildi '.date('Y-m-d');
+                Notification::send($user,new NewOrders($obj,[
+                    'title_ar' => $body_ar,
+                    'title_tr' => $body_tr,
+                ]));
+                $notify_data = [
+                    'title_ar' => $body_ar,
+                    'title_tr' => $body_tr,
+                    'id' => $obj->id
+                ];
+
+                $notify = new CustomerNotification();
+                $notify->customer_id = $request->authData['id'];
+                $notify->data = json_encode($notify_data);
+                $notify->save();
+
+                $this->Pusher->Push($notify);
+
+                CustomerNotification::where('id',$notify->id)->delete();
+            if(!is_null($err2)){
+                $result['id'] = 0;
+                $result['total'] = 0;
+                $result['status'] = 3;
+                $ss = "";
+                foreach ($err2 as $e){
+                    $ss.=$e['name'].',';
+                }
+                $result['error'] = rtrim($ss,',');
+                return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+            }
+
+                $result['status'] = 1;
+                if(is_null($err)){
+                    $result['status'] = 1;
+                    $result['error'] = null;
+                }else{
+                    $result['status'] = 0;
+                    $ss = "";
+                    foreach ($err as $e){
+                        $ss.=$e['name'].',';
+                    }
+                    $result['error'] = rtrim($ss,',');
+                }
+           /* }else{
+                $result = null;
+            }*/
+
+
+        } catch (\Exception $exception) {
+          //  return $this->internalErrorResponse($exception);
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+    public function Delete(Request $request){
+        //DB::table()->delete()
+        $items = OrderItems::where('order_id',$request->order_id)->get();
+        $result =  Orders::where('id',$request->order_id)->where('customer_id',$request->authData['id'])->delete();
+        if($result){
+            foreach ($items as $item){
+                $i = json_decode($item->data);
+                if($i->category_id == 3){
+                    $old = Items::where('id',$item->item_id)->first();
+                    DB::table('items')->where('id', $item->item_id)->update(
+                        [
+                            'quantity' => $old->quantity + $item->quantity
+                        ]
+                    );
+                }
+            }
+
+
+            return $this->successResponse('Deleted Successfully',[
+                'status'=>1,
+                'message' => 'Successfully Deleted'
+            ]);
+        }else{
+            return $this->successResponse('Error Deleted',[
+                'status'=>0,
+                'message' => 'Error in server Try Again'
+                ]);
+        }
+    }
+
+
+    public function Offline(Request $request){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = Orders::with(['location_data','time_data',
+                'Items_data'])->where('customer_id',$request->authData['id'])->where('status',0)->orderby('id','desc')->paginate();
+            $now = [];
+            $dataPaging = $this->extractPagination($data,'orders');
+            if($dataPaging['orders']) {
+                foreach ($dataPaging['orders'] as $item) {
+                        $aa = [];
+                        foreach ($item['items_data'] as $dd) {
+                            $aa[] = [
+                                'id' => $dd['item_id'],
+                                'image' => json_decode($dd['data'])->image,
+                                'name' => json_decode($dd['data'])->$name,
+                                'quantity' => $dd['quantity'],
+                                'total_price' => $dd['total_price'], //number_format(floatval($dd['total_price']),2,'.',''),
+                                'unit' => DB::table('units')->where('id', json_decode($dd['data'])->unit_id)->first()->$name
+
+                            ];
+                        }
+
+                        if (json_decode($item['data'])->location->name == 'البيت') {
+                            if ($langs != 'ar') {
+                                json_decode($item['data'])->location->name = trans('file.home');
+                            }
+                        } elseif (json_decode($item['data'])->location->name == 'العمل') {
+                            json_decode($item['data'])->location->name = trans('file.work');
+                        }
+
+
+                        $now['orders'][] = [
+                            'id' => $item['id'],
+                            'total' => $item['total'],
+                            'date' => $item['order_date'],
+                            'location' => json_decode($item['data'])->location->name,
+                            'time' => date("H:i", strtotime(json_decode($item['data'])->time->time_from)) . ' - ' . date("H:i", strtotime(json_decode($item['data'])->time->time_to)),
+                            'items_data' => $aa
+                        ];
+
+
+
+
+                }
+            }
+            if(!isset($now['orders'])) $now['orders'] = null;
+
+
+            $now['pagination'] = $dataPaging['pagination'];
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function Online(Request $request){
+
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = Orders::with(['location_data','time_data',
+                'Items_data'])->where('customer_id',$request->authData['id'])->where('status',1)->orderby('id','desc')->get();
+            $now = [];
+            //$dataPaging = $this->extractPagination($data,'orders');
+            foreach ($data as $item){
+                    $aa = [];
+                    foreach ($item['items_data'] as $dd){
+                        $aa[] = [
+                            'id' => $dd['item_id'],
+                            'image' => json_decode($dd['data'])->image,
+                            'name' => json_decode($dd['data'])->$name,
+                            'quantity' => $dd['quantity'],
+                            'total_price' => $dd['total_price'],
+                            'unit' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->$name
+
+                        ];
+                    }
+
+                    if(json_decode($item['data'])->location->name == 'البيت'){
+                        if($langs != 'ar'){
+                            json_decode($item['data'])->location->name = trans('file.home');
+                        }
+                    }elseif(json_decode($item['data'])->location->name == 'العمل'){
+                        json_decode($item['data'])->location->name = trans('file.work');
+                    }
+
+
+
+                    $now['orders'][] = [
+                        'id'=> $item['id'],
+                        'total' => $item['total'],
+                        'date' => $item['order_date'],
+                        'location' => json_decode($item['data'])->location->name,
+                        'time' => date("H:i",strtotime(json_decode($item['data'])->time->time_from)).' - '.date("H:i",strtotime(json_decode($item['data'])->time->time_to)),
+                        'items_data' => $aa
+                    ];
+
+
+
+            }
+
+            if(!isset($now['orders'])) $now['orders'] = null;
+
+
+            //$now['pagination'] = $dataPaging['pagination'];
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+    public function GetOrderByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = OrderItems::where('order_id',$id)->get();
+            foreach ($data as $dd){
+                $now['order_items'][] = [
+                    'id' => $dd['item_id'],
+                    'image' => json_decode($dd['data'])->image,
+                    'name' => json_decode($dd['data'])->$name,
+                    'quantity' => $dd['quantity'],
+                    'total_price' => $dd['total_price'],
+                    'unit' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->$name
+
+                ];
+            }
+
+            if(!isset($now['order_items'])) $now['order_items'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+    public function GetCartByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = OrderItems::where('order_id',$id)->get();
+            foreach ($data as $dd){
+                $now['order_items'][] = [
+                    'id' => $dd['item_id'],
+                    'image' => json_decode($dd['data'])->image,
+                    'name' => json_decode($dd['data'])->$name,
+                    'price' => $dd['total_price'] / $dd['quantity'],
+                    'total_price' => $dd['total_price'],
+                    'count' => $dd['quantity'],
+                    'amount_increase' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->amount_increase,
+                    'highest_quantity' => json_decode($dd['data'])->highest_quantity//$dd['highest_quantity'], //DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->highest_quantity,
+
+                ];
+            }
+
+            if(!isset($now['order_items'])) $now['order_items'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function GetTimesByID(Request $request,$id){
+
+        try {
+            $order = Orders::where('id',$id)->first();
+            $data = TimeWorking::where('active',1)->select('id','time_from','time_to')->get();
+            foreach ($data as $dd){
+                $now['order_times'][] = [
+                    'id' => $dd['id'],
+                    'time' => date('H:i',strtotime($dd['time_from']))." - ".date('H:i',strtotime($dd['time_to'])),
+                    'status' => $dd['id'] == $order->order_time_id ? 1 : 0,
+                ];
+            }
+
+            if(!isset($now['order_times'])) $now['order_times'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function GetLocationByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        try {
+            $order = Orders::where('id',$id)->first();
+            $data = CustomerAddresses::where('customer_id',$request->authData['id'])->get();
+
+            foreach ($data as $dd){
+
+                if($langs != 'ar') {
+                    if ($dd['name'] == 'البيت')
+                        $dd['name'] = trans('file.home');
+                     elseif ($dd['name'] == 'العمل')
+                        $dd['name'] = trans('file.work');
+                }
+                $now['order_location'][] = [
+                    'id' => $dd['id'],
+                    'name' => $dd['name'],
+                    'latitude' => $dd['latitude'],
+                    'longitude' => $dd['longitude'],
+                    'compound_name' => $dd['compound_name'],
+                    'building_number' => $dd['building_number'],
+                    'apartment_number' => $dd['apartment_number'],
+                    'floor_number' => $dd['floor_number'],
+                    'other_details' => $dd['other_details'],
+                    'icon' => $dd['icon'],
+                    //'map' => $this->screenShots($id,$dd['id'],$dd['latitude'],$dd['longitude']),
+                    'status' => $dd['id'] == $order->location_id ? 1 : 0,
+                ];
+            }
+
+            if(!isset($now['order_location'])) $now['order_location'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+}
+
+<?php
+
+namespace App\Http\Controllers\API;
+
+use App\CustomerAddresses;
+use App\CustomerNotification;
+use App\Items;
+use App\Notifications\NewOrders;
+use App\OrderItems;
+use App\Orders;
+use App\Providers\FCMServiceProvider;
+use App\Providers\PusherServiceProvider;
+use App\TimeWorking;
+use App\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
+use Validator;
+
+class OrdersController extends APIController
+{
+    protected $FCM,$Pusher;
+    public function __construct()
+    {
+        date_default_timezone_set('Europe/Istanbul');
+        $this->FCM = new FCMServiceProvider();
+        $this->Pusher = new PusherServiceProvider();
+        $this->middleware('APILanguage');
+        $this->middleware('API', ['only' => ['Store','Update','AppendItems','GetOrder','GetOrderEdit','Offline',
+        'Online','GetOrderByID','Delete','GetCartByID','GetTimesByID','GetLocationByID']]);
+
+    }
+
+
+    public function Update(Request $request)
+    {
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_id' => 'required|exists:orders,id',
+                'order_time_id' => 'required',
+                'location_id' => 'required',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'order_date.required' => trans('api_errors.order_date_required'), //'الرجاء ادخال رقم الجوال',
+                'order_date.date' => trans('api_errors.order_date_date'), //'الرجاء ادخال رقم الجوال',
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules, $messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+            $total1 = 0;
+            foreach ($items as $item){
+                $arr[] = $item->item_id;
+                // Items
+                $items_data = Items::where('id',$item->item_id)->first();
+
+                //orderItems
+                $oldQ = OrderItems::where('order_id',$request->order_id)->where('item_id',$item->item_id)->first();
+
+                if($items_data->category_id == 3) {
+                    $qOld = $oldQ->quantity ? $oldQ->quantity : 0;
+                    if ($langs == 'ar') {
+                        $name = 'name_ar';
+                    } else {
+                        $name = 'name_tr';
+                    }
+
+                    if ($items_data->quantity < ($item->quantity - $qOld)) {
+                        $err1[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                        $total1+= ($oldQ->total_price);
+                    } else {
+                        $total1+= ($item->total_price * $item->quantity);
+                    }
+                }else{
+
+                    $total1+= ($item->total_price * $item->quantity);
+                }
+
+
+            }
+
+            if($total1 < 25){
+                $result['id'] = 0;
+                $result['total'] = $total1;
+                $result['status'] = 3;
+                $ss1 = "";
+                foreach ($err1 as $e){
+                    $ss1.=$e['name'].',';
+                }
+                $result['error'] = rtrim($ss1,',');
+                return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+            }
+
+
+
+
+
+            $obj = Orders::find($request->order_id);
+
+            if ($request->location_id != 0){
+                $location_data = CustomerAddresses::where('id', $request->location_id)->first();
+                //$Time_data = TimeWorking::where('id', $request->order_time_id)->first();
+                $dataOrder['location'] = $location_data;
+                /*$dataOrder = [
+                    'location' => $location_data,
+                    'time' => json_decode($obj->data)->time
+                ];*/
+            }else{
+                $dataOrder['location'] = json_decode($obj->data)->location;
+
+            }
+
+            if($request->order_time_id != 0){
+                //$location_data = CustomerAddresses::where('id', $request->location_id)->first();
+                $Time_data = TimeWorking::where('id', $request->order_time_id)->first();
+                $dataOrder['time'] = $Time_data;
+                /*$dataOrder = [
+                    //'location' => $location_data,
+                    'time' => $Time_data
+                ];*/
+            }else{
+                $dataOrder['time'] = json_decode($obj->data)->time;
+                /*$dataOrder = [
+                    'location' => json_decode($obj->data)->location,
+                    'time' => json_decode($obj->data)->time,
+                ];*/
+            }
+            $total = 0.0;
+
+
+
+
+            $obj->customer_id = $request->authData['id'];
+            //$obj->order_date = $request->order_date;
+            if($request->order_time_id != 0)
+                $obj->order_time_id = $request->order_time_id;
+
+            if($request->location_id != 0)
+                $obj->location_id = $request->location_id;
+
+            //$obj->total = $total;
+            if(isset($dataOrder))
+                $obj->data = json_encode($dataOrder);
+
+            $obj->save();
+
+
+            $err = null;
+            $arr = [];
+            //OrderItems::where('order_id',$request->order_id)->delete();
+            foreach ($items as $item){
+                $arr[] = $item->item_id;
+                // Items
+                $items_data = Items::where('id',$item->item_id)->first();
+
+                //orderItems
+                $oldQ = OrderItems::where('order_id',$request->order_id)->where('item_id',$item->item_id)->first();
+
+                if($items_data->category_id == 3) {
+                    $qOld = $oldQ->quantity ? $oldQ->quantity : 0;
+                    if ($langs == 'ar') {
+                        $name = 'name_ar';
+                    } else {
+                        $name = 'name_tr';
+                    }
+
+                    if ($items_data->quantity < ($item->quantity - $qOld)) {
+                        $err[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                        $total+= ($oldQ->total_price);
+                    } else {
+                        OrderItems::where('order_id', $request->order_id)->where('item_id', $item->item_id)->delete();
+                        $obj2 = new OrderItems();
+                        $obj2->order_id = $obj->id;
+                        $obj2->item_id = $item->item_id;
+                        $obj2->quantity = $item->quantity;
+                        $obj2->order_date = $obj->order_date;
+                        $obj2->total_price = $item->total_price * $item->quantity;
+                        $obj2->data = json_encode($items_data);
+                        $obj2->save();
+                        $total+= ($item->total_price * $item->quantity);
+                        if ($oldQ->quantity > $item->quantity) {
+                            DB::table('items')->where('id', $item->item_id)->update(
+                                [
+                                    'quantity' => ($items_data->quantity + abs(($item->quantity - $oldQ->quantity)))
+                                ]
+                            );
+
+                        } elseif ($oldQ->quantity < $item->quantity) {
+
+                            DB::table('items')->where('id', $item->item_id)->update(
+                                [
+                                    'quantity' => ($items_data->quantity - abs(($item->quantity - $oldQ->quantity)))
+                                ]
+                            );
+                        }
+                    }
+                }else{
+                    OrderItems::where('order_id',$request->order_id)->where('item_id',$item->item_id)->delete();
+                    $obj2 = new OrderItems();
+                    $obj2->order_id = $obj->id;
+                    $obj2->item_id = $item->item_id;
+                    $obj2->quantity = $item->quantity;
+                    $obj2->order_date = $obj->order_date;
+                    $obj2->total_price = $item->total_price * $item->quantity;
+                    $obj2->data = json_encode($items_data);
+                    $obj2->save();
+                    $total+= ($item->total_price * $item->quantity);
+                }
+
+
+            }
+
+            /*$ii = OrderItems::where('order_id',$request->order_id)->get();
+            $ss = 0.0;
+            foreach ($ii as $is){
+                $ss+= $is->total_price;
+            }*/
+
+            OrderItems::where('order_id',$request->order_id)
+                ->whereNotIn('item_id',$arr)
+                ->delete();
+            $o = Orders::find($obj->id);
+            $o->total = $total;
+            $o->save();
+
+            $obj->total = $o->total;
+
+            $user = User::all();
+
+            $body_ar = 'تم تعديل طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+            $body_tr = 'Yeni değişiklik no '.$obj->id.' verildi '.date('Y-m-d');
+            Notification::send($user,new NewOrders($obj,[
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+            ]));
+            $notify_data = [
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+                'id' => $obj->id
+            ];
+
+            $notify = new CustomerNotification();
+            $notify->customer_id = $request->authData['id'];
+            $notify->data = json_encode($notify_data);
+            $notify->save();
+
+            $this->Pusher->Push($notify);
+
+            CustomerNotification::where('id',$notify->id)->delete();
+
+            if($langs == 'ar'){
+                $result['id'] = $obj->id;
+                $result['total'] = $o->total;
+                /*$result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                $result['location'] = $location_data->name;*/
+            }else{
+                $result['id'] = $obj->id;
+                $result['total'] = $o->total;
+                /*$result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                if($location_data->name == 'البيت'){   $result['location'] = trans('file.home');}
+                elseif($location_data->name == 'العمل'){  $result['location'] = trans('file.work');}
+                else $result['location'] = $location_data->name;*/
+            }
+
+            if(is_null($err)){
+                $result['status'] = 1;
+                $result['error'] = null;
+            }else{
+                $result['status'] = 0;
+                $ss = "";
+                foreach ($err as $e){
+                    $ss.=$e['name'].',';
+                }
+                $result['error'] = rtrim($ss,',');
+            }
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    public function Store(Request $request){
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_date' => 'required|date',
+                'order_time_id' => 'required|exists:working_time,id',
+                'location_id' => 'required|exists:customer_addresses,id',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'order_date.required' => trans('api_errors.order_date_required'), //'الرجاء ادخال رقم الجوال',
+                'order_date.date' => trans('api_errors.order_date_date'), //'الرجاء ادخال رقم الجوال',
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules,$messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+
+            $location_data = CustomerAddresses::where('id',$request->location_id)->first();
+            $Time_data = TimeWorking::where('id',$request->order_time_id)->first();
+
+            $dataOrder = [
+                'location' => $location_data,
+                'time' => $Time_data
+            ];
+
+            $total = 0.0;
+            foreach ($items as $item){
+                $items_data = Items::where('id',$item->item_id)->first();
+                if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ) {
+
+                }else{
+                    $total+= ($item->total_price * $item->quantity);
+                }
+            }
+
+                $obj = new Orders();
+                $obj->customer_id = $request->authData['id'];
+                $obj->order_date = $request->order_date;
+                $obj->order_time_id = $request->order_time_id;
+                $obj->location_id = $request->location_id;
+                $obj->total = $total;
+                $obj->data = json_encode($dataOrder);
+                $obj->save();
+
+                $err = null;
+                foreach ($items as $item){
+                    $items_data = Items::where('id',$item->item_id)->first();
+                    if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ){
+                        if($langs == 'ar'){
+                            $name= 'name_ar';
+                        }else{
+                            $name= 'name_tr';
+                        }
+                        $err[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                    }else{
+
+                        $obj2 = new OrderItems();
+                        $obj2->order_id = $obj->id;
+                        $obj2->item_id = $item->item_id;
+                        $obj2->quantity = $item->quantity;
+                        $obj2->order_date = $obj->order_date;
+                        $obj2->total_price = $item->total_price * $item->quantity;
+                        $obj2->data = json_encode($items_data);
+                        $obj2->save();
+                        if($items_data->category_id == 3){
+                            DB::table('items')->where('id',$item->item_id)->update(
+                                [
+                                    'quantity' => ($items_data->quantity - $item->quantity)
+                                ]
+                            );
+                        }
+                    }
+
+
+                }
+
+
+                /*if($langs == 'ar'){
+                    $this->FCM->SendFCM($request->authData['device_token'],trans('file.OrderTitle'),$body_ar);
+                }else{
+                    $this->FCM->SendFCM($request->authData['device_token'],trans('file.OrderTitle'),$body_tr);
+                }
+
+                $unreadCount = CustomerNotification::where('customer_id',$request->authData['id'])->count();
+
+                $this->FCM->Update($request->authData['id'],$unreadCount);*/
+
+                if($langs == 'ar'){
+                    $result['id'] = $obj->id;
+                    $result['total'] = $obj->total;
+                    $result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                    $result['location'] = $location_data->name;
+
+                }else{
+                    $result['id'] = $obj->id;
+                    $result['total'] = $obj->total;
+                    $result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                    if($location_data->name == 'البيت'){   $result['location'] = trans('file.home');}
+                    elseif($location_data->name == 'العمل'){  $result['location'] = trans('file.work');}
+                    else $result['location'] = $location_data->name;
+                }
+
+                if(is_null($err)){
+                    $result['status'] = 1;
+                    $result['error'] = null;
+                }else{
+                    $result['status'] = 0;
+                    $ss = "";
+                    foreach ($err as $e){
+                        $ss.=$e['name'].',';
+                    }
+                    $result['error'] = rtrim($ss,',');
+                }
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        if($obj->total == 0.0){
+            Orders::where('id',$obj->id)->delete();
+            OrderItems::where('order_id',$obj->id)->delete();
+        }else{
+            $user = User::all();
+
+            $body_ar = 'تم حجز طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+            $body_tr = 'Yeni bir sipariş no '.$obj->id.' verildi '.date('Y-m-d');
+            Notification::send($user,new NewOrders($obj,[
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+            ]));
+            $notify_data = [
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+                'id' => $obj->id
+            ];
+
+            $notify = new CustomerNotification();
+            $notify->customer_id = $request->authData['id'];
+            $notify->data = json_encode($notify_data);
+            $notify->save();
+
+            $this->Pusher->Push($notify);
+
+            CustomerNotification::where('id',$notify->id)->delete();
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders Added Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+
+
+    public function AppendItems(Request $request)
+    {
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_id' => 'required|exists:orders,id',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules, $messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+
+            $total = 0.0;
+            foreach ($items as $item){
+                $items_data = Items::where('id',$item->item_id)->first();
+                if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ) {
+
+                }else{
+                    $total+= ($item->total_price * $item->quantity);
+                }
+            }
+
+           // if($total > 0){
+                $obj = Orders::find($request->order_id);
+                $obj->total+= $total;
+                $obj->save();
+
+                //DB::table('order_items')->where('order_id',$request->order_id)->delete();
+            $err = null;
+            foreach ($items as $item){
+                    $items_data = Items::where('id',$item->item_id)->first();
+
+                    $old_item = DB::table('order_items')
+                        ->where('item_id',$item->item_id)
+                        ->where('order_id',$request->order_id)->first();
+                    if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ){
+                        if($langs == 'ar'){
+                            $name= 'name_ar';
+                        }else{
+                            $name= 'name_tr';
+                        }
+                        $err[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                    }else{
+                        if($old_item){/*
+                    DB::table('order_items')
+                        ->where('id',$old_item->id)->delete();*/
+                            $obj2 = OrderItems::find($old_item->id);
+                            $obj2->quantity+= $item->quantity;
+                            $obj2->total_price+= $item->total_price * $item->quantity;
+                            //$obj2->order_date = $obj->order_date;
+                            $obj2->save();
+                            if($items_data->category_id == 3){
+                                DB::table('items')->where('id',$item->item_id)->update(
+                                    [
+                                        'quantity' => ($items_data->quantity - $item->quantity)
+                                    ]
+                                );
+                            }
+                        }else{
+                            /*$obj2 = new OrderItems();
+                            $obj2->order_id = $obj->id;
+                            $obj2->item_id = $item->item_id;
+                            $obj2->quantity = $item->quantity;
+                            $obj2->total_price = $item->total_price * $item->quantity;
+                            $obj2->data = json_encode($items_data);
+                            $obj2->save();*/
+                            $obj2 = new OrderItems();
+                            $obj2->order_id = $obj->id;
+                            $obj2->item_id = $item->item_id;
+                            $obj2->quantity = $item->quantity;
+                            $obj2->total_price = $item->total_price * $item->quantity;
+                            $obj2->data = json_encode($items_data);
+                            $obj2->order_date = $obj->order_date;
+                            $obj2->save();
+                            if($items_data->category_id == 3){
+                                DB::table('items')->where('id',$item->item_id)->update(
+                                    [
+                                        'quantity' => ($items_data->quantity - $item->quantity)
+                                    ]
+                                );
+                            }
+                        }
+                    }
+
+
+                }
+                $user = User::all();
+
+                $body_ar = 'تم تعديل طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+                $body_tr = 'Yeni değişiklik no '.$obj->id.' verildi '.date('Y-m-d');
+                Notification::send($user,new NewOrders($obj,[
+                    'title_ar' => $body_ar,
+                    'title_tr' => $body_tr,
+                ]));
+                $notify_data = [
+                    'title_ar' => $body_ar,
+                    'title_tr' => $body_tr,
+                    'id' => $obj->id
+                ];
+
+                $notify = new CustomerNotification();
+                $notify->customer_id = $request->authData['id'];
+                $notify->data = json_encode($notify_data);
+                $notify->save();
+
+                $this->Pusher->Push($notify);
+
+                CustomerNotification::where('id',$notify->id)->delete();
+
+                $result['status'] = 1;
+                if(is_null($err)){
+                    $result['status'] = 1;
+                    $result['error'] = null;
+                }else{
+                    $result['status'] = 0;
+                    $ss = "";
+                    foreach ($err as $e){
+                        $ss.=$e['name'].',';
+                    }
+                    $result['error'] = rtrim($ss,',');
+                }
+           /* }else{
+                $result = null;
+            }*/
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+    public function Delete(Request $request){
+        //DB::table()->delete()
+        $result =  Orders::where('id',$request->order_id)->where('customer_id',$request->authData['id'])->delete();
+        if($result){
+            return $this->successResponse('Deleted Successfully',[
+                'status'=>1,
+                'message' => 'Successfully Deleted'
+            ]);
+        }else{
+            return $this->successResponse('Error Deleted',[
+                'status'=>0,
+                'message' => 'Error in server Try Again'
+                ]);
+        }
+    }
+
+
+    public function Offline(Request $request){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = Orders::with(['location_data','time_data',
+                'Items_data'])->where('customer_id',$request->authData['id'])->where('status',0)->orderby('id','desc')->paginate();
+            $now = [];
+            $dataPaging = $this->extractPagination($data,'orders');
+            if($dataPaging['orders']) {
+                foreach ($dataPaging['orders'] as $item) {
+                        $aa = [];
+                        foreach ($item['items_data'] as $dd) {
+                            $aa[] = [
+                                'id' => $dd['item_id'],
+                                'image' => json_decode($dd['data'])->image,
+                                'name' => json_decode($dd['data'])->$name,
+                                'quantity' => $dd['quantity'],
+                                'total_price' => $dd['total_price'], //number_format(floatval($dd['total_price']),2,'.',''),
+                                'unit' => DB::table('units')->where('id', json_decode($dd['data'])->unit_id)->first()->$name
+
+                            ];
+                        }
+
+                        if (json_decode($item['data'])->location->name == 'البيت') {
+                            if ($langs != 'ar') {
+                                json_decode($item['data'])->location->name = trans('file.home');
+                            }
+                        } elseif (json_decode($item['data'])->location->name == 'العمل') {
+                            json_decode($item['data'])->location->name = trans('file.work');
+                        }
+
+
+                        $now['orders'][] = [
+                            'id' => $item['id'],
+                            'total' => $item['total'],
+                            'date' => $item['order_date'],
+                            'location' => json_decode($item['data'])->location->name,
+                            'time' => date("H:i", strtotime(json_decode($item['data'])->time->time_from)) . ' - ' . date("H:i", strtotime(json_decode($item['data'])->time->time_to)),
+                            'items_data' => $aa
+                        ];
+
+
+
+
+                }
+            }
+            if(!isset($now['orders'])) $now['orders'] = null;
+
+
+            $now['pagination'] = $dataPaging['pagination'];
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function Online(Request $request){
+
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = Orders::with(['location_data','time_data',
+                'Items_data'])->where('customer_id',$request->authData['id'])->where('status',1)->orderby('id','desc')->get();
+            $now = [];
+            //$dataPaging = $this->extractPagination($data,'orders');
+            foreach ($data as $item){
+                    $aa = [];
+                    foreach ($item['items_data'] as $dd){
+                        $aa[] = [
+                            'id' => $dd['item_id'],
+                            'image' => json_decode($dd['data'])->image,
+                            'name' => json_decode($dd['data'])->$name,
+                            'quantity' => $dd['quantity'],
+                            'total_price' => $dd['total_price'],
+                            'unit' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->$name
+
+                        ];
+                    }
+
+                    if(json_decode($item['data'])->location->name == 'البيت'){
+                        if($langs != 'ar'){
+                            json_decode($item['data'])->location->name = trans('file.home');
+                        }
+                    }elseif(json_decode($item['data'])->location->name == 'العمل'){
+                        json_decode($item['data'])->location->name = trans('file.work');
+                    }
+
+
+
+                    $now['orders'][] = [
+                        'id'=> $item['id'],
+                        'total' => $item['total'],
+                        'date' => $item['order_date'],
+                        'location' => json_decode($item['data'])->location->name,
+                        'time' => date("H:i",strtotime(json_decode($item['data'])->time->time_from)).' - '.date("H:i",strtotime(json_decode($item['data'])->time->time_to)),
+                        'items_data' => $aa
+                    ];
+
+
+
+            }
+
+            if(!isset($now['orders'])) $now['orders'] = null;
+
+
+            //$now['pagination'] = $dataPaging['pagination'];
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+    public function GetOrderByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = OrderItems::where('order_id',$id)->get();
+            foreach ($data as $dd){
+                $now['order_items'][] = [
+                    'id' => $dd['item_id'],
+                    'image' => json_decode($dd['data'])->image,
+                    'name' => json_decode($dd['data'])->$name,
+                    'quantity' => $dd['quantity'],
+                    'total_price' => $dd['total_price'],
+                    'unit' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->$name
+
+                ];
+            }
+
+            if(!isset($now['order_items'])) $now['order_items'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+    public function GetCartByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = OrderItems::where('order_id',$id)->get();
+            foreach ($data as $dd){
+                $now['order_items'][] = [
+                    'id' => $dd['item_id'],
+                    'image' => json_decode($dd['data'])->image,
+                    'name' => json_decode($dd['data'])->$name,
+                    'price' => $dd['total_price'] / $dd['quantity'],
+                    'total_price' => $dd['total_price'],
+                    'count' => $dd['quantity'],
+                    'amount_increase' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->amount_increase,
+                    'highest_quantity' => json_decode($dd['data'])->highest_quantity//$dd['highest_quantity'], //DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->highest_quantity,
+
+                ];
+            }
+
+            if(!isset($now['order_items'])) $now['order_items'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function GetTimesByID(Request $request,$id){
+
+        try {
+            $order = Orders::where('id',$id)->first();
+            $data = TimeWorking::where('active',1)->select('id','time_from','time_to')->get();
+            foreach ($data as $dd){
+                $now['order_times'][] = [
+                    'id' => $dd['id'],
+                    'time' => date('H:i',strtotime($dd['time_from']))." - ".date('H:i',strtotime($dd['time_to'])),
+                    'status' => $dd['id'] == $order->order_time_id ? 1 : 0,
+                ];
+            }
+
+            if(!isset($now['order_times'])) $now['order_times'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function GetLocationByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        try {
+            $order = Orders::where('id',$id)->first();
+            $data = CustomerAddresses::where('customer_id',$request->authData['id'])->get();
+
+            foreach ($data as $dd){
+
+                if($langs != 'ar') {
+                    if ($dd['name'] == 'البيت')
+                        $dd['name'] = trans('file.home');
+                     elseif ($dd['name'] == 'العمل')
+                        $dd['name'] = trans('file.work');
+                }
+                $now['order_location'][] = [
+                    'id' => $dd['id'],
+                    'name' => $dd['name'],
+                    'latitude' => $dd['latitude'],
+                    'longitude' => $dd['longitude'],
+                    'compound_name' => $dd['compound_name'],
+                    'building_number' => $dd['building_number'],
+                    'apartment_number' => $dd['apartment_number'],
+                    'floor_number' => $dd['floor_number'],
+                    'other_details' => $dd['other_details'],
+                    'icon' => $dd['icon'],
+                    //'map' => $this->screenShots($id,$dd['id'],$dd['latitude'],$dd['longitude']),
+                    'status' => $dd['id'] == $order->location_id ? 1 : 0,
+                ];
+            }
+
+            if(!isset($now['order_location'])) $now['order_location'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+}
+
+
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Providers\FCMServiceProvider;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use App\Orders;
+use App\OrderItems;
+use App\Customer;
+use App\PazarLocations;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Auth;
+
+class HomeController extends Controller
+{
+    /**
+     * Create a new controller instance.
+     *
+     * @return void
+     */
+    private $FCM;
+    public function __construct()
+    {
+        $this->FCM = new FCMServiceProvider();
+        $this->middleware('auth');
+    }
+
+    /**
+     * Show the application dashboard.
+     *
+     * @return \Illuminate\Http\Response
+     */
+    public function index()
+    {
+        $countCat1 = OrderItems::join('items', 'items.id', '=', 'order_items.item_id')->where('items.category_id', 1)->select([
+            'items.id as items_id', 'items.category_id as item_category', 'order_items.*'
+        ])->count();
+        $countCat2 = OrderItems::join('items', 'items.id', '=', 'order_items.item_id')->where('items.category_id', 2)->select([
+            'items.id as items_id', 'items.category_id as item_category', 'order_items.*'
+        ])->count();
+        $countCat3 = OrderItems::join('items', 'items.id', '=', 'order_items.item_id')->where('items.category_id', 3)->select([
+            'items.id as items_id', 'items.category_id as item_category', 'order_items.*'
+        ])->count();
+
+        $color1 = $this->RGBA();
+        $color2 = $this->RGBA();
+        $color3 = $this->RGBA();
+
+        /*'borderColor' => [
+                        "rgba(".$this->RGBA().")",
+                        "rgba(".$this->RGBA().")",
+                        "rgba(".$this->RGBA().")",
+                        "rgba(".$this->RGBA().")",
+                        "rgba(".$this->RGBA().")",
+                        "rgba(".$this->RGBA().")",
+                        "rgba(".$this->RGBA().")",
+                    ],
+                    "pointBorderColor" => "rgba(38, 185, 154, 0.7)",
+                    "pointBackgroundColor" => "rgba(38, 185, 154, 0.7)",
+                    "pointHoverBackgroundColor" => "#fff",
+                    "pointHoverBorderColor" => "rgba(220,220,220,1)",*/
+
+        $chartjs = app()->chartjs
+            ->name('lineChartTest')
+            ->type('pie')
+            ->size(['width' => 200, 'height' => 100])
+            ->labels(['العروض', 'الفواكه', 'الخضار'])
+            ->datasets([
+                [
+                    //"label" => "My First dataset",
+                    'backgroundColor' => [
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                    ],
+                    'data' => [
+                        "$countCat1",
+                        "$countCat2",
+                        "$countCat3"
+                    ],
+                ]
+            ])
+            ->options([
+
+            ]);
+
+
+        $day1 = Orders::where('order_date', date('Y-m-d', strtotime(date('Y-m-d') . "-6 days")))->count();
+        $day2 = Orders::where('order_date', date('Y-m-d', strtotime(date('Y-m-d') . "-5 days")))->count();
+        $day3 = Orders::where('order_date', date('Y-m-d', strtotime(date('Y-m-d') . "-4 days")))->count();
+        $day4 = Orders::where('order_date', date('Y-m-d', strtotime(date('Y-m-d') . "-3 days")))->count();
+        $day5 = Orders::where('order_date', date('Y-m-d', strtotime(date('Y-m-d') . "-2 days")))->count();
+        $day6 = Orders::where('order_date', date('Y-m-d', strtotime(date('Y-m-d') . "-1 days")))->count();
+        $day7 = Orders::where('order_date', date('Y-m-d'))->count();
+
+        $chartjs2 = app()->chartjs
+            ->name('BarChartTest')
+            ->type('bar')
+            ->size(['width' => 200, 'height' => 100])
+            ->labels([
+                $this->GetDayNameArabic(date('l', strtotime(Carbon::now()->subDay(6)))),
+                $this->GetDayNameArabic(date('l', strtotime(Carbon::now()->subDay(5)))),
+                $this->GetDayNameArabic(date('l', strtotime(Carbon::now()->subDay(4)))),
+                $this->GetDayNameArabic(date('l', strtotime(Carbon::now()->subDay(3)))),
+                $this->GetDayNameArabic(date('l', strtotime(Carbon::now()->subDay(2)))),
+                $this->GetDayNameArabic(date('l', strtotime(Carbon::now()->subDay(1)))),
+                $this->GetDayNameArabic(date('l')),
+            ])
+            ->datasets([
+                [
+                    "label" => "المبيعات - أيام",
+                    'backgroundColor' => [
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                    ],
+                    'data' => [
+                        $day1, $day2, $day3, $day4, $day5, $day6, $day7
+                    ],
+                ]
+            ])
+            ->options([
+
+            ]);
+
+
+        $week1 = Orders::
+        where('order_date', '<=', Carbon::now()->subDay(21))
+            ->where('order_date', '>', Carbon::now()->subDay(28))
+            ->count();
+        $week2 = Orders::
+        where('order_date', '<=', Carbon::now()->subDay(14))
+            ->where('order_date', '>', Carbon::now()->subDay(21))
+            ->count();
+        $week3 = Orders::
+        where('order_date', '<=', Carbon::now()->subDay(7))
+            ->where('order_date', '>', Carbon::now()->subDay(14))
+            ->count();
+
+        $week4 = Orders::
+        where('order_date', '<=', date('Y-m-d'))
+            ->where('order_date', '>', Carbon::now()->subDay(7))
+            ->count();
+
+        $chartjs3 = app()->chartjs
+            ->name('LineChartTest')
+            ->type('line')
+            ->size(['width' => 200, 'height' => 100])
+            ->labels([
+                'الأسبوع الأول',
+                'الأسبوع الثاني',
+                'الأسبوع الثالث',
+                'الأسبوع الحالي',
+            ])
+            ->datasets([
+                [
+                    "label" => "المبيعات - أسابيع",
+                    'backgroundColor' => [
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                        "rgba(" . $this->RGBA() . ")",
+                    ],
+                    'data' => [
+                        $week1, $week2, $week3, $week4,
+                    ],
+                ]
+            ])
+            ->options([
+
+            ]);
+
+
+        $orderCount = Orders::where('order_date', '=', date('Y-m-d'))->count();
+        $orderTotal = Orders::where('order_date', '=', date('Y-m-d'))->sum('total');
+
+        $customerCount = Customer::count();
+        $customerLastWeekCount = Customer::where('created_at', '>=', Carbon::now()->subDay(7))->count();
+        $customerLastMonthCount = Customer::where('created_at', '>=', Carbon::now()->subMonth(1))->count();
+
+
+        $month1 = Orders::where('order_date', '<', Carbon::now())
+            ->where('order_date', '>=', Carbon::now()->subMonth())->sum('total');
+
+        $monthCount = Orders::where('order_date', '<', Carbon::now())
+            ->where('order_date', '>=', Carbon::now()->subMonth())->count();
+
+        try {
+            $totalOrderMonth = $month1 / $customerCount;
+
+            $totalOneOrderMonth = $month1 / $monthCount;
+        } catch (\Exception $e) {
+            $totalOrderMonth = 0;
+
+            $totalOneOrderMonth = 0;
+        }
+
+
+        $OneOrder = Orders::avg('total');
+
+        $days = [
+            'NotFound' => 'لا يوجد',
+            'Saturday' => 'السبت',
+            'Sunday' => 'الأحد',
+            'Monday' => 'الاثنين',
+            'Tuesday' => 'الثلاثاء',
+            'Wednesday' => 'الأربعاء',
+            'Thursday' => 'الخميس',
+            'Friday' => 'الجمعة',
+        ];
+
+        return view('home', [
+            'chartjs' => $chartjs,
+            'chartjs2' => $chartjs2,
+            'chartjs3' => $chartjs3,
+            'days' => $days,
+            'orderCount'=> $orderCount,
+            'orderTotal'=> $orderTotal,
+            'customerLastWeekCount'=> $customerLastWeekCount,
+            'customerLastMonthCount'=> $customerLastMonthCount,
+            'totalOrderMonth'=> number_format((float)$totalOrderMonth, 2, '.', ''),
+            'totalOneOrderMonth'=> number_format((float)$totalOneOrderMonth, 2, '.', ''),
+            'OneOrder'=> number_format((float)$OneOrder, 2, '.', ''),
+            'customerCount' => $customerCount,
+            'config'=> DB::table('app_config')->where('id',1)->first()
+        ]);
+    }
+
+    public function RGBA(){
+        $rgbColor = array();
+        foreach(array('r', 'g', 'b') as $color){
+            //Generate a random number between 0 and 255.
+            $rgbColor[$color] = mt_rand(0, 255);
+        }
+
+        return implode(',',$rgbColor);
+    }
+
+    public function GetDayNameArabic($key){
+
+        $days = [
+            'Saturday' => 'السبت',
+            'Sunday' => 'الأحد',
+            'Monday' => 'الاثنين',
+            'Tuesday' => 'الثلاثاء',
+            'Wednesday' => 'الأربعاء',
+            'Thursday' => 'الخميس',
+            'Friday' => 'الجمعة',
+        ];
+
+        return $days[$key];
+
+    }
+
+    public function EditLocations (){
+        $locations = PazarLocations::all();
+        return view('Admin.System..Locations.manage',['locations'=>$locations]);
+    }
+
+    public function UpdateLocations(Request $request){
+        PazarLocations::where('id','>',0)->delete();
+        foreach ($request->lats as $lat){
+            $lats = explode(',',$lat);
+            $obj = new PazarLocations();
+            $obj->lat = current($lats);
+            $obj->lng = end($lats);
+            $obj->user_id = Auth::id();
+            $obj->save();
+        }
+        return 1;
+    }
+
+
+    public function UpdateCloseDay(Request $request){
+        $value = $request->value;
+        DB::table('app_config')->where('id',1)->update([
+            'close_day' => $value
+        ]);
+    }
+
+    public function UpdateSocial(Request $request){
+        $fb = $request->fb;
+        $tw = $request->tw;
+        $yt = $request->yt;
+        DB::table('app_config')->where('id',1)->update([
+            'fb' => $fb,
+            'tw' => $tw,
+            'yt' => $yt,
+        ]);
+
+        $fb = !empty($fb) ? $fb : 'null';
+        $tw = !empty($tw) ? $tw : 'null';
+        $yt = !empty($yt) ? $yt : 'null';
+        $this->FCM->ChangeSocial($fb,$tw,$yt);
+
+        return redirect()->route('home');
+    }
+
+
+    public function Edit(){
+        $data = DB::table('app_config')->where('id',1)->first();
+        return view('Admin.System.manage_agreement',['data'=>$data]);
+    }
+
+    public function Update(Request $request){
+        $this->validate($request,[
+            'details_ar' => 'required',
+            'details_tr' => 'required',
+        ],[
+            'details_ar.required' => 'يرجى ادخال السياسة بالعربية',
+            'details_tr.required' => 'يرجى ادخال السياسة بالتركية',
+        ]);
+
+        DB::table('app_config')->where('id',1)->update([
+            'details_ar' => $request->details_ar,
+            'details_tr' => $request->details_tr,
+        ]);
+
+        return redirect()->route('agreement.edit')->with('success','تمت عملية الاضافة بنجاح');
+    }
+}
+<?php
+
+namespace App\Http\Controllers\API;
+
+use App\CustomerAddresses;
+use App\CustomerNotification;
+use App\Items;
+use App\Notifications\NewOrders;
+use App\OrderItems;
+use App\Orders;
+use App\Providers\FCMServiceProvider;
+use App\Providers\PusherServiceProvider;
+use App\TimeWorking;
+use App\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
+use Validator;
+
+class OrdersController extends APIController
+{
+    protected $FCM,$Pusher;
+    public function __construct()
+    {
+        date_default_timezone_set('Europe/Istanbul');
+        $this->FCM = new FCMServiceProvider();
+        $this->Pusher = new PusherServiceProvider();
+        $this->middleware('APILanguage');
+        $this->middleware('API', ['only' => ['Store','Update','AppendItems','GetOrder','GetOrderEdit','Offline',
+        'Online','GetOrderByID','Delete','GetCartByID','GetTimesByID','GetLocationByID']]);
+
+    }
+
+
+    public function Update(Request $request)
+    {
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_id' => 'required|exists:orders,id',
+                'order_time_id' => 'required',
+                'location_id' => 'required',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'order_date.required' => trans('api_errors.order_date_required'), //'الرجاء ادخال رقم الجوال',
+                'order_date.date' => trans('api_errors.order_date_date'), //'الرجاء ادخال رقم الجوال',
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules, $messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+
+            if ($request->location_id != 0 and $request->order_time_id != 0){
+                $location_data = CustomerAddresses::where('id', $request->location_id)->first();
+                $Time_data = TimeWorking::where('id', $request->order_time_id)->first();
+
+                $dataOrder = [
+                    'location' => $location_data,
+                    'time' => $Time_data
+                ];
+            }
+            $total = 0.0;
+
+
+
+            $obj = Orders::find($request->order_id);
+            $obj->customer_id = $request->authData['id'];
+            //$obj->order_date = $request->order_date;
+            if($request->order_time_id != 0)
+                $obj->order_time_id = $request->order_time_id;
+
+            if($request->location_id != 0)
+                $obj->location_id = $request->location_id;
+
+            //$obj->total = $total;
+            if(isset($dataOrder))
+                $obj->data = json_encode($dataOrder);
+
+            $obj->save();
+
+
+            $err = null;
+
+            //OrderItems::where('order_id',$request->order_id)->delete();
+            foreach ($items as $item){
+                // Items
+                $items_data = Items::where('id',$item->item_id)->first();
+
+                //orderItems
+                $oldQ = OrderItems::where('order_id',$request->order_id)->where('item_id',$item->item_id)->first();
+
+                if($items_data->category_id == 3) {
+                    $qOld = $oldQ->quantity ? $oldQ->quantity : 0;
+                    if ($langs == 'ar') {
+                        $name = 'name_ar';
+                    } else {
+                        $name = 'name_tr';
+                    }
+
+                    if ($items_data->quantity < ($item->quantity - $qOld)) {
+                        $err[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                        $total+= ($oldQ->total_price);
+                    } else {
+                        OrderItems::where('order_id', $request->order_id)->where('item_id', $item->item_id)->delete();
+                        $obj2 = new OrderItems();
+                        $obj2->order_id = $obj->id;
+                        $obj2->item_id = $item->item_id;
+                        $obj2->quantity = $item->quantity;
+                        $obj2->order_date = $obj->order_date;
+                        $obj2->total_price = $item->total_price * $item->quantity;
+                        $obj2->data = json_encode($items_data);
+                        $obj2->save();
+                        $total+= ($item->total_price * $item->quantity);
+                        if ($oldQ->quantity > $item->quantity) {
+                            DB::table('items')->where('id', $item->item_id)->update(
+                                [
+                                    'quantity' => ($items_data->quantity + abs(($item->quantity - $oldQ->quantity)))
+                                ]
+                            );
+
+                        } elseif ($oldQ->quantity < $item->quantity) {
+
+                            DB::table('items')->where('id', $item->item_id)->update(
+                                [
+                                    'quantity' => ($items_data->quantity - abs(($item->quantity - $oldQ->quantity)))
+                                ]
+                            );
+                        }
+                    }
+                }else{
+                    OrderItems::where('order_id',$request->order_id)->where('item_id',$item->item_id)->delete();
+                    $obj2 = new OrderItems();
+                    $obj2->order_id = $obj->id;
+                    $obj2->item_id = $item->item_id;
+                    $obj2->quantity = $item->quantity;
+                    $obj2->order_date = $obj->order_date;
+                    $obj2->total_price = $item->total_price * $item->quantity;
+                    $obj2->data = json_encode($items_data);
+                    $obj2->save();
+                    $total+= ($item->total_price * $item->quantity);
+                }
+
+
+            }
+
+            /*$ii = OrderItems::where('order_id',$request->order_id)->get();
+            $ss = 0.0;
+            foreach ($ii as $is){
+                $ss+= $is->total_price;
+            }*/
+            $o = Orders::find($obj->id);
+            $o->total = $total;
+            $o->save();
+
+            $obj->total = $o->total;
+
+            $user = User::all();
+
+            $body_ar = 'تم تعديل طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+            $body_tr = 'Yeni değişiklik no '.$obj->id.' verildi '.date('Y-m-d');
+            Notification::send($user,new NewOrders($obj,[
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+            ]));
+            $notify_data = [
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+                'id' => $obj->id
+            ];
+
+            $notify = new CustomerNotification();
+            $notify->customer_id = $request->authData['id'];
+            $notify->data = json_encode($notify_data);
+            $notify->save();
+
+            $this->Pusher->Push($notify);
+
+            CustomerNotification::where('id',$notify->id)->delete();
+
+            if($langs == 'ar'){
+                $result['id'] = $obj->id;
+                $result['total'] = $o->total;
+                /*$result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                $result['location'] = $location_data->name;*/
+            }else{
+                $result['id'] = $obj->id;
+                $result['total'] = $o->total;
+                /*$result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                if($location_data->name == 'البيت'){   $result['location'] = trans('file.home');}
+                elseif($location_data->name == 'العمل'){  $result['location'] = trans('file.work');}
+                else $result['location'] = $location_data->name;*/
+            }
+
+            if(is_null($err)){
+                $result['status'] = 1;
+                $result['error'] = null;
+            }else{
+                $result['status'] = 0;
+                $ss = "";
+                foreach ($err as $e){
+                    $ss.=$e['name'].',';
+                }
+                $result['error'] = rtrim($ss,',');
+            }
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    public function Store(Request $request){
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_date' => 'required|date',
+                'order_time_id' => 'required|exists:working_time,id',
+                'location_id' => 'required|exists:customer_addresses,id',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'order_date.required' => trans('api_errors.order_date_required'), //'الرجاء ادخال رقم الجوال',
+                'order_date.date' => trans('api_errors.order_date_date'), //'الرجاء ادخال رقم الجوال',
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules,$messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+
+            $location_data = CustomerAddresses::where('id',$request->location_id)->first();
+            $Time_data = TimeWorking::where('id',$request->order_time_id)->first();
+
+            $dataOrder = [
+                'location' => $location_data,
+                'time' => $Time_data
+            ];
+
+            $total = 0.0;
+            foreach ($items as $item){
+                $items_data = Items::where('id',$item->item_id)->first();
+                if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ) {
+
+                }else{
+                    $total+= ($item->total_price * $item->quantity);
+                }
+            }
+
+                $obj = new Orders();
+                $obj->customer_id = $request->authData['id'];
+                $obj->order_date = $request->order_date;
+                $obj->order_time_id = $request->order_time_id;
+                $obj->location_id = $request->location_id;
+                $obj->total = $total;
+                $obj->data = json_encode($dataOrder);
+                $obj->save();
+
+                $err = null;
+                foreach ($items as $item){
+                    $items_data = Items::where('id',$item->item_id)->first();
+                    if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ){
+                        if($langs == 'ar'){
+                            $name= 'name_ar';
+                        }else{
+                            $name= 'name_tr';
+                        }
+                        $err[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                    }else{
+
+                        $obj2 = new OrderItems();
+                        $obj2->order_id = $obj->id;
+                        $obj2->item_id = $item->item_id;
+                        $obj2->quantity = $item->quantity;
+                        $obj2->order_date = $obj->order_date;
+                        $obj2->total_price = $item->total_price * $item->quantity;
+                        $obj2->data = json_encode($items_data);
+                        $obj2->save();
+                        if($items_data->category_id == 3){
+                            DB::table('items')->where('id',$item->item_id)->update(
+                                [
+                                    'quantity' => ($items_data->quantity - $item->quantity)
+                                ]
+                            );
+                        }
+                    }
+
+
+                }
+
+
+                /*if($langs == 'ar'){
+                    $this->FCM->SendFCM($request->authData['device_token'],trans('file.OrderTitle'),$body_ar);
+                }else{
+                    $this->FCM->SendFCM($request->authData['device_token'],trans('file.OrderTitle'),$body_tr);
+                }
+
+                $unreadCount = CustomerNotification::where('customer_id',$request->authData['id'])->count();
+
+                $this->FCM->Update($request->authData['id'],$unreadCount);*/
+
+                if($langs == 'ar'){
+                    $result['id'] = $obj->id;
+                    $result['total'] = $obj->total;
+                    $result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                    $result['location'] = $location_data->name;
+
+                }else{
+                    $result['id'] = $obj->id;
+                    $result['total'] = $obj->total;
+                    $result['time'] = date("H:i",strtotime($Time_data->time_from)).' - '.date("H:i",strtotime($Time_data->time_to));
+                    if($location_data->name == 'البيت'){   $result['location'] = trans('file.home');}
+                    elseif($location_data->name == 'العمل'){  $result['location'] = trans('file.work');}
+                    else $result['location'] = $location_data->name;
+                }
+
+                if(is_null($err)){
+                    $result['status'] = 1;
+                    $result['error'] = null;
+                }else{
+                    $result['status'] = 0;
+                    $ss = "";
+                    foreach ($err as $e){
+                        $ss.=$e['name'].',';
+                    }
+                    $result['error'] = rtrim($ss,',');
+                }
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        if($obj->total == 0.0){
+            Orders::where('id',$obj->id)->delete();
+            OrderItems::where('order_id',$obj->id)->delete();
+        }else{
+            $user = User::all();
+
+            $body_ar = 'تم حجز طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+            $body_tr = 'Yeni bir sipariş no '.$obj->id.' verildi '.date('Y-m-d');
+            Notification::send($user,new NewOrders($obj,[
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+            ]));
+            $notify_data = [
+                'title_ar' => $body_ar,
+                'title_tr' => $body_tr,
+                'id' => $obj->id
+            ];
+
+            $notify = new CustomerNotification();
+            $notify->customer_id = $request->authData['id'];
+            $notify->data = json_encode($notify_data);
+            $notify->save();
+
+            $this->Pusher->Push($notify);
+
+            CustomerNotification::where('id',$notify->id)->delete();
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders Added Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+
+
+    public function AppendItems(Request $request)
+    {
+        $langs = $request->header('Accept-Language');
+        try {
+            //validation rules
+            $rules = [
+                'order_id' => 'required|exists:orders,id',
+                'items' => 'required|json'
+            ];
+
+            $messsages = [
+                'exists' => trans('api_errors.id_exists'),
+            ];
+            //validate request inputs
+            $validator = Validator::make($request->all(), $rules, $messsages);
+            //return response with status 422 that mean validation error
+            if ($validator->fails()) {
+                return $this->validationErrorResponse($validator);
+            }
+
+            $items = json_decode($request->items);
+
+            $total = 0.0;
+            foreach ($items as $item){
+                $items_data = Items::where('id',$item->item_id)->first();
+                if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ) {
+
+                }else{
+                    $total+= ($item->total_price * $item->quantity);
+                }
+            }
+
+           // if($total > 0){
+                $obj = Orders::find($request->order_id);
+                $obj->total+= $total;
+                $obj->save();
+
+                //DB::table('order_items')->where('order_id',$request->order_id)->delete();
+            $err = null;
+            foreach ($items as $item){
+                    $items_data = Items::where('id',$item->item_id)->first();
+
+                    $old_item = DB::table('order_items')
+                        ->where('item_id',$item->item_id)
+                        ->where('order_id',$request->order_id)->first();
+                    if($items_data->category_id == 3 and ($items_data->quantity - $item->quantity) < 0 ){
+                        if($langs == 'ar'){
+                            $name= 'name_ar';
+                        }else{
+                            $name= 'name_tr';
+                        }
+                        $err[] = [
+                            'item_id' => $item->item_id,
+                            'name' => $items_data->$name,
+                        ];
+                    }else{
+                        if($old_item){/*
+                    DB::table('order_items')
+                        ->where('id',$old_item->id)->delete();*/
+                            $obj2 = OrderItems::find($old_item->id);
+                            $obj2->quantity+= $item->quantity;
+                            $obj2->total_price+= $item->total_price * $item->quantity;
+                            //$obj2->order_date = $obj->order_date;
+                            $obj2->save();
+                            if($items_data->category_id == 3){
+                                DB::table('items')->where('id',$item->item_id)->update(
+                                    [
+                                        'quantity' => ($items_data->quantity - $item->quantity)
+                                    ]
+                                );
+                            }
+                        }else{
+                            /*$obj2 = new OrderItems();
+                            $obj2->order_id = $obj->id;
+                            $obj2->item_id = $item->item_id;
+                            $obj2->quantity = $item->quantity;
+                            $obj2->total_price = $item->total_price * $item->quantity;
+                            $obj2->data = json_encode($items_data);
+                            $obj2->save();*/
+                            $obj2 = new OrderItems();
+                            $obj2->order_id = $obj->id;
+                            $obj2->item_id = $item->item_id;
+                            $obj2->quantity = $item->quantity;
+                            $obj2->total_price = $item->total_price * $item->quantity;
+                            $obj2->data = json_encode($items_data);
+                            $obj2->order_date = $obj->order_date;
+                            $obj2->save();
+                            if($items_data->category_id == 3){
+                                DB::table('items')->where('id',$item->item_id)->update(
+                                    [
+                                        'quantity' => ($items_data->quantity - $item->quantity)
+                                    ]
+                                );
+                            }
+                        }
+                    }
+
+
+                }
+                $user = User::all();
+
+                $body_ar = 'تم تعديل طلبية جديدة رقم '.$obj->id.' بتاريخ '.date('Y-m-d');
+                $body_tr = 'Yeni değişiklik no '.$obj->id.' verildi '.date('Y-m-d');
+                Notification::send($user,new NewOrders($obj,[
+                    'title_ar' => $body_ar,
+                    'title_tr' => $body_tr,
+                ]));
+                $notify_data = [
+                    'title_ar' => $body_ar,
+                    'title_tr' => $body_tr,
+                    'id' => $obj->id
+                ];
+
+                $notify = new CustomerNotification();
+                $notify->customer_id = $request->authData['id'];
+                $notify->data = json_encode($notify_data);
+                $notify->save();
+
+                $this->Pusher->Push($notify);
+
+                CustomerNotification::where('id',$notify->id)->delete();
+
+                $result['status'] = 1;
+                if(is_null($err)){
+                    $result['status'] = 1;
+                    $result['error'] = null;
+                }else{
+                    $result['status'] = 0;
+                    $ss = "";
+                    foreach ($err as $e){
+                        $ss.=$e['name'].',';
+                    }
+                    $result['error'] = rtrim($ss,',');
+                }
+           /* }else{
+                $result = null;
+            }*/
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        //unset($obj->active);
+        return $this->createResponse('Orders updated Successfully',['Order_data'=>$result]);
+
+
+
+    }
+
+
+    public function Delete(Request $request){
+        //DB::table()->delete()
+        $result =  Orders::where('id',$request->order_id)->where('customer_id',$request->authData['id'])->delete();
+        if($result){
+            return $this->successResponse('Deleted Successfully',[
+                'status'=>1,
+                'message' => 'Successfully Deleted'
+            ]);
+        }else{
+            return $this->successResponse('Error Deleted',[
+                'status'=>0,
+                'message' => 'Error in server Try Again'
+                ]);
+        }
+    }
+
+
+    public function Offline(Request $request){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = Orders::with(['location_data','time_data',
+                'Items_data'])->where('customer_id',$request->authData['id'])->where('status',0)->orderby('id','desc')->paginate();
+            $now = [];
+            $dataPaging = $this->extractPagination($data,'orders');
+            if($dataPaging['orders']) {
+                foreach ($dataPaging['orders'] as $item) {
+                        $aa = [];
+                        foreach ($item['items_data'] as $dd) {
+                            $aa[] = [
+                                'id' => $dd['item_id'],
+                                'image' => json_decode($dd['data'])->image,
+                                'name' => json_decode($dd['data'])->$name,
+                                'quantity' => $dd['quantity'],
+                                'total_price' => $dd['total_price'], //number_format(floatval($dd['total_price']),2,'.',''),
+                                'unit' => DB::table('units')->where('id', json_decode($dd['data'])->unit_id)->first()->$name
+
+                            ];
+                        }
+
+                        if (json_decode($item['data'])->location->name == 'البيت') {
+                            if ($langs != 'ar') {
+                                json_decode($item['data'])->location->name = trans('file.home');
+                            }
+                        } elseif (json_decode($item['data'])->location->name == 'العمل') {
+                            json_decode($item['data'])->location->name = trans('file.work');
+                        }
+
+
+                        $now['orders'][] = [
+                            'id' => $item['id'],
+                            'total' => $item['total'],
+                            'date' => $item['order_date'],
+                            'location' => json_decode($item['data'])->location->name,
+                            'time' => date("H:i", strtotime(json_decode($item['data'])->time->time_from)) . ' - ' . date("H:i", strtotime(json_decode($item['data'])->time->time_to)),
+                            'items_data' => $aa
+                        ];
+
+
+
+
+                }
+            }
+            if(!isset($now['orders'])) $now['orders'] = null;
+
+
+            $now['pagination'] = $dataPaging['pagination'];
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function Online(Request $request){
+
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = Orders::with(['location_data','time_data',
+                'Items_data'])->where('customer_id',$request->authData['id'])->where('status',1)->orderby('id','desc')->get();
+            $now = [];
+            //$dataPaging = $this->extractPagination($data,'orders');
+            foreach ($data as $item){
+                    $aa = [];
+                    foreach ($item['items_data'] as $dd){
+                        $aa[] = [
+                            'id' => $dd['item_id'],
+                            'image' => json_decode($dd['data'])->image,
+                            'name' => json_decode($dd['data'])->$name,
+                            'quantity' => $dd['quantity'],
+                            'total_price' => $dd['total_price'],
+                            'unit' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->$name
+
+                        ];
+                    }
+
+                    if(json_decode($item['data'])->location->name == 'البيت'){
+                        if($langs != 'ar'){
+                            json_decode($item['data'])->location->name = trans('file.home');
+                        }
+                    }elseif(json_decode($item['data'])->location->name == 'العمل'){
+                        json_decode($item['data'])->location->name = trans('file.work');
+                    }
+
+
+
+                    $now['orders'][] = [
+                        'id'=> $item['id'],
+                        'total' => $item['total'],
+                        'date' => $item['order_date'],
+                        'location' => json_decode($item['data'])->location->name,
+                        'time' => date("H:i",strtotime(json_decode($item['data'])->time->time_from)).' - '.date("H:i",strtotime(json_decode($item['data'])->time->time_to)),
+                        'items_data' => $aa
+                    ];
+
+
+
+            }
+
+            if(!isset($now['orders'])) $now['orders'] = null;
+
+
+            //$now['pagination'] = $dataPaging['pagination'];
+
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+    public function GetOrderByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = OrderItems::where('order_id',$id)->get();
+            foreach ($data as $dd){
+                $now['order_items'][] = [
+                    'id' => $dd['item_id'],
+                    'image' => json_decode($dd['data'])->image,
+                    'name' => json_decode($dd['data'])->$name,
+                    'quantity' => $dd['quantity'],
+                    'total_price' => $dd['total_price'],
+                    'unit' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->$name
+
+                ];
+            }
+
+            if(!isset($now['order_items'])) $now['order_items'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+    public function GetCartByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        if($langs == 'ar'){
+            $name = 'name_ar';
+        }else{
+            $name = 'name_tr';
+        }
+        try {
+
+            $data = OrderItems::where('order_id',$id)->get();
+            foreach ($data as $dd){
+                $now['order_items'][] = [
+                    'id' => $dd['item_id'],
+                    'image' => json_decode($dd['data'])->image,
+                    'name' => json_decode($dd['data'])->$name,
+                    'price' => $dd['total_price'] / $dd['quantity'],
+                    'total_price' => $dd['total_price'],
+                    'count' => $dd['quantity'],
+                    'amount_increase' => DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->amount_increase,
+                    'highest_quantity' => json_decode($dd['data'])->highest_quantity//$dd['highest_quantity'], //DB::table('units')->where('id',json_decode($dd['data'])->unit_id)->first()->highest_quantity,
+
+                ];
+            }
+
+            if(!isset($now['order_items'])) $now['order_items'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function GetTimesByID(Request $request,$id){
+
+        try {
+            $order = Orders::where('id',$id)->first();
+            $data = TimeWorking::where('active',1)->select('id','time_from','time_to')->get();
+            foreach ($data as $dd){
+                $now['order_times'][] = [
+                    'id' => $dd['id'],
+                    'time' => date('H:i',strtotime($dd['time_from']))." - ".date('H:i',strtotime($dd['time_to'])),
+                    'status' => $dd['id'] == $order->order_time_id ? 1 : 0,
+                ];
+            }
+
+            if(!isset($now['order_times'])) $now['order_times'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+    public function GetLocationByID(Request $request,$id){
+        $langs = $request->header('Accept-Language');
+        try {
+            $order = Orders::where('id',$id)->first();
+            $data = CustomerAddresses::where('customer_id',$request->authData['id'])->get();
+
+            foreach ($data as $dd){
+
+                if($langs != 'ar') {
+                    if ($dd['name'] == 'البيت')
+                        $dd['name'] = trans('file.home');
+                     elseif ($dd['name'] == 'العمل')
+                        $dd['name'] = trans('file.work');
+                }
+                $now['order_location'][] = [
+                    'id' => $dd['id'],
+                    'name' => $dd['name'],
+                    'latitude' => $dd['latitude'],
+                    'longitude' => $dd['longitude'],
+                    'compound_name' => $dd['compound_name'],
+                    'building_number' => $dd['building_number'],
+                    'apartment_number' => $dd['apartment_number'],
+                    'floor_number' => $dd['floor_number'],
+                    'other_details' => $dd['other_details'],
+                    'icon' => $dd['icon'],
+                    //'map' => $this->screenShots($id,$dd['id'],$dd['latitude'],$dd['longitude']),
+                    'status' => $dd['id'] == $order->location_id ? 1 : 0,
+                ];
+            }
+
+            if(!isset($now['order_location'])) $now['order_location'] = null;
+
+
+        } catch (\Exception $exception) {
+            return $this->internalErrorResponse($exception);
+        }
+
+        return $this->successResponse('Fetched Successfully',$now);
+    }
+
+
+}
